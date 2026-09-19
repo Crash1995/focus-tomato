@@ -56,6 +56,10 @@
     };
   }
 
+  function createTasksForDate(rows, date, startingOrder = 0) {
+    return rows.map((row, index) => createTask(row.title, date, startingOrder + index, row.done));
+  }
+
   function toggleTask(tasks, id) {
     return tasks.map((task) => {
       if (task.id !== id) {
@@ -114,14 +118,132 @@
       .sort((a, b) => (b.completedAt || 0) - (a.completedAt || 0));
   }
 
+  function formatRemainingTasksForClipboard(tasks) {
+    return tasks.map((task) => task.title).join('\n');
+  }
+
+  function getOpenTasksBeforeDate(tasks, date) {
+    return tasks
+      .filter((t) => t.date < date && !t.done)
+      .sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order);
+  }
+
+  function getOpenTaskGroupsBeforeDate(tasks, date) {
+    const groups = [];
+    const groupByDate = new Map();
+    for (const task of getOpenTasksBeforeDate(tasks, date)) {
+      if (!groupByDate.has(task.date)) {
+        const group = { date: task.date, tasks: [] };
+        groupByDate.set(task.date, group);
+        groups.push(group);
+      }
+      groupByDate.get(task.date).tasks.push(task);
+    }
+    return groups;
+  }
+
+  function getNextOpenTaskOrder(tasks, date) {
+    const open = tasks.filter((t) => t.date === date && !t.done);
+    if (!open.length) {
+      return 0;
+    }
+    return Math.max(...open.map((t) => Number.isFinite(t.order) ? t.order : 0)) + 1;
+  }
+
+  function moveTaskToDate(tasks, id, date) {
+    const target = tasks.find((t) => t.id === id);
+    if (!target || target.done || target.date === date) {
+      return tasks;
+    }
+    const nextOrder = getNextOpenTaskOrder(tasks.filter((t) => t.id !== id), date);
+    return tasks.map((task) => (
+      task.id === id
+        ? { ...task, date, order: nextOrder }
+        : task
+    ));
+  }
+
+  function moveOpenTasksBeforeDate(tasks, beforeDate, targetDate) {
+    const overdue = getOpenTasksBeforeDate(tasks, beforeDate);
+    if (!overdue.length) {
+      return tasks;
+    }
+    const overdueIds = new Set(overdue.map((t) => t.id));
+    const nextOrderById = new Map();
+    let nextOrder = getNextOpenTaskOrder(tasks.filter((t) => !overdueIds.has(t.id)), targetDate);
+    for (const task of overdue) {
+      nextOrderById.set(task.id, nextOrder);
+      nextOrder += 1;
+    }
+    return tasks.map((task) => (
+      nextOrderById.has(task.id)
+        ? { ...task, date: targetDate, order: nextOrderById.get(task.id) }
+        : task
+    ));
+  }
+
+  function moveOpenTasksOnDateToDate(tasks, sourceDate, targetDate) {
+    const sourceTasks = tasks
+      .filter((t) => t.date === sourceDate && !t.done)
+      .sort((a, b) => a.order - b.order);
+    if (!sourceTasks.length || sourceDate === targetDate) {
+      return tasks;
+    }
+    const sourceIds = new Set(sourceTasks.map((t) => t.id));
+    const nextOrderById = new Map();
+    let nextOrder = getNextOpenTaskOrder(tasks.filter((t) => !sourceIds.has(t.id)), targetDate);
+    for (const task of sourceTasks) {
+      nextOrderById.set(task.id, nextOrder);
+      nextOrder += 1;
+    }
+    return tasks.map((task) => (
+      nextOrderById.has(task.id)
+        ? { ...task, date: targetDate, order: nextOrderById.get(task.id) }
+        : task
+    ));
+  }
+
+  function updateTaskTitle(tasks, id, title) {
+    const trimmed = String(title || '').trim().slice(0, MAX_TITLE_LENGTH);
+    if (!trimmed) {
+      return tasks;
+    }
+    return tasks.map((task) => (task.id === id ? { ...task, title: trimmed } : task));
+  }
+
+  // Удаляет задачу и перенумеровывает order у незакрытых same-day задач,
+  // чтобы инвариант reorderTasks (sparse layout) продолжал держаться.
+  function deleteTask(tasks, id) {
+    const target = tasks.find((t) => t.id === id);
+    if (!target) {
+      return tasks;
+    }
+    const filtered = tasks.filter((t) => t.id !== id);
+    const sameDayOpen = filtered
+      .filter((t) => t.date === target.date && !t.done)
+      .sort((a, b) => a.order - b.order);
+    const newOrderById = new Map(sameDayOpen.map((t, index) => [t.id, index]));
+    return filtered.map((t) => (newOrderById.has(t.id) ? { ...t, order: newOrderById.get(t.id) } : t));
+  }
+
   return {
     MAX_TITLE_LENGTH,
     MAX_PARSED_ROWS,
     parseTaskInput,
     createTask,
+    createTasksForDate,
+    getNextOpenTaskOrder,
     toggleTask,
     reorderTasks,
     getOpenTodayTasks,
-    getDoneTodayTasks
+    getDoneTodayTasks,
+    formatRemainingTasksForClipboard,
+    getOpenTasksBeforeDate,
+    getOpenTaskGroupsBeforeDate,
+    moveTaskToDate,
+    moveOpenTasksOnDateToDate,
+    moveOpenTasksBeforeDate,
+    updateTaskTitle,
+    deleteTask
   };
 });

@@ -38,20 +38,39 @@
         </section>
 
         <section class="tasks-column" id="centerPanel">
+          <div class="tasks-week-strip" id="tasksWeekStrip" aria-label="Дни недели"></div>
+
+          <div class="tasks-rollover hidden" id="tasksRollover">
+            <span id="tasksRolloverText">0 задач ждут переноса</span>
+            <div class="tasks-rollover-actions">
+              <button class="secondary-button" id="toggleOverdueTasksButton" type="button">Посмотреть</button>
+              <button class="secondary-button" id="moveYesterdayTasksButton" type="button">Вчера</button>
+              <button class="secondary-button" id="moveAllOverdueTasksButton" type="button">Все</button>
+            </div>
+          </div>
+
+          <div class="tasks-overdue-panel hidden" id="tasksOverduePanel"></div>
+
           <div class="tasks-tabs" id="tasksTabs">
             <button class="tasks-tab is-active" data-tab="open" id="tabOpen">Задачи <span id="tabOpenCount">0/0</span></button>
             <button class="tasks-tab" data-tab="done" id="tabDone">Сделано · <span id="tabDoneCount">0</span></button>
+            <button class="tasks-copy-button" id="copyRemainingTasksButton" type="button" aria-label="Скопировать оставшиеся задачи" title="Скопировать оставшиеся задачи">⧉</button>
           </div>
 
           <div class="tasks-view" id="tasksOpenView">
+            <div class="tasks-bulk-panel">
+              <button class="secondary-button tasks-bulk-toggle" id="tasksBulkToggle" type="button">+ пачка</button>
+              <div class="tasks-bulk-form hidden" id="tasksBulkForm">
+                <textarea id="tasksBulkInput" aria-label="Список задач на выбранный день" placeholder="- [ ] Веб3: скилл — описание&#10;- [ ] Вайбкод: помидоро — задачник&#10;…"></textarea>
+                <button class="primary-button" id="tasksBulkSubmit">Добавить</button>
+              </div>
+            </div>
             <div class="tasks-empty hidden" id="tasksEmpty">
-              <h1>Запланируй день</h1>
-              <p class="subtitle">Каждая строка — задача. Маркеры <code>-</code> / <code>[ ]</code> срежутся автоматом.</p>
-              <textarea id="tasksBulkInput" aria-label="Список задач на день" placeholder="- [ ] Веб3: скилл — описание&#10;- [ ] Вайбкод: помидоро — задачник&#10;…"></textarea>
-              <button class="primary-button" id="tasksBulkSubmit">Запланировать</button>
+              <h1>Задач нет</h1>
+              <p class="subtitle">Добавь одну задачу или пачку строк на выбранный день.</p>
             </div>
             <div class="tasks-list" id="tasksList"></div>
-            <div class="tasks-inline-row hidden" id="tasksInlineRow">
+            <div class="tasks-inline-row" id="tasksInlineRow">
               <input id="tasksInlineInput" aria-label="Новая задача" maxlength="200" placeholder="+ Новая задача (Enter)">
             </div>
           </div>

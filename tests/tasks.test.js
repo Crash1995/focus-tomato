@@ -45,7 +45,15 @@ const {
   toggleTask,
   reorderTasks,
   getOpenTodayTasks,
-  getDoneTodayTasks
+  getDoneTodayTasks,
+  formatRemainingTasksForClipboard,
+  createTasksForDate,
+  getNextOpenTaskOrder,
+  getOpenTasksBeforeDate,
+  getOpenTaskGroupsBeforeDate,
+  moveTaskToDate,
+  moveOpenTasksOnDateToDate,
+  moveOpenTasksBeforeDate
 } = require('../src/renderer/tasks');
 
 test('createTask проставляет id, date, order, createdAt', () => {
@@ -123,4 +131,114 @@ test('getDoneTodayTasks: фильтр по дате и done=true, сортиро
   const newer = { ...createTask('newer', today, 1), done: true, completedAt: 200 };
   const done = getDoneTodayTasks([old, newer], today);
   assert.deepEqual(done.map((t) => t.title), ['newer', 'old']);
+});
+
+test('formatRemainingTasksForClipboard копирует оставшиеся задачи простым списком', () => {
+  const tasks = [
+    { title: 'задача 1' },
+    { title: 'задача 2' }
+  ];
+
+  assert.equal(formatRemainingTasksForClipboard(tasks), 'задача 1\nзадача 2');
+});
+
+test('createTasksForDate создаёт пачку задач на выбранную дату', () => {
+  const rows = [
+    { title: 'первая', done: false },
+    { title: 'вторая', done: true }
+  ];
+  const tasks = createTasksForDate(rows, '2026-05-17', 4);
+
+  assert.deepEqual(tasks.map((t) => t.date), ['2026-05-17', '2026-05-17']);
+  assert.deepEqual(tasks.map((t) => t.order), [4, 5]);
+  assert.equal(tasks[1].done, true);
+});
+
+test('getNextOpenTaskOrder возвращает следующий order после максимального открытого', () => {
+  const date = '2026-05-17';
+  const first = createTask('first', date, 0);
+  const later = createTask('later', date, 3);
+  const done = { ...createTask('done', date, 9), done: true, completedAt: 100 };
+  const other = createTask('other', '2026-05-18', 12);
+
+  assert.equal(getNextOpenTaskOrder([first, later, done, other], date), 4);
+});
+
+test('getOpenTasksBeforeDate берёт только открытые задачи до указанной даты', () => {
+  const oldOpen = createTask('old open', '2026-05-14', 0);
+  const todayOpen = createTask('today open', '2026-05-15', 0);
+  const oldDone = { ...createTask('old done', '2026-05-13', 0), done: true, completedAt: 100 };
+  const olderOpen = createTask('older open', '2026-05-13', 1);
+
+  const overdue = getOpenTasksBeforeDate([oldOpen, todayOpen, oldDone, olderOpen], '2026-05-15');
+
+  assert.deepEqual(overdue.map((t) => t.title), ['older open', 'old open']);
+});
+
+test('getOpenTaskGroupsBeforeDate группирует просроченные открытые задачи по датам', () => {
+  const oldOpen = createTask('old open', '2026-05-14', 0);
+  const olderFirst = createTask('older first', '2026-05-13', 0);
+  const olderSecond = createTask('older second', '2026-05-13', 1);
+  const todayOpen = createTask('today open', '2026-05-15', 0);
+  const oldDone = { ...createTask('old done', '2026-05-14', 1), done: true, completedAt: 100 };
+
+  const groups = getOpenTaskGroupsBeforeDate([oldOpen, olderFirst, olderSecond, todayOpen, oldDone], '2026-05-15');
+
+  assert.deepEqual(groups.map((group) => group.date), ['2026-05-13', '2026-05-14']);
+  assert.deepEqual(groups.map((group) => group.tasks.map((task) => task.title)), [
+    ['older first', 'older second'],
+    ['old open']
+  ]);
+});
+
+test('moveTaskToDate переносит открытую задачу на дату и ставит следующий order', () => {
+  const targetDate = '2026-05-16';
+  const moved = createTask('move me', '2026-05-15', 0);
+  const existing = createTask('already there', targetDate, 0);
+  const later = createTask('later', targetDate, 1);
+
+  const result = moveTaskToDate([moved, existing, later], moved.id, targetDate);
+  const movedResult = result.find((t) => t.id === moved.id);
+
+  assert.equal(movedResult.date, targetDate);
+  assert.equal(movedResult.order, 2);
+  assert.deepEqual(getOpenTodayTasks(result, targetDate).map((t) => t.title), ['already there', 'later', 'move me']);
+});
+
+test('moveTaskToDate не переносит закрытую задачу', () => {
+  const done = { ...createTask('done', '2026-05-15', 0), done: true, completedAt: 100 };
+
+  const result = moveTaskToDate([done], done.id, '2026-05-16');
+
+  assert.equal(result[0].date, '2026-05-15');
+  assert.equal(result[0].order, 0);
+});
+
+test('moveOpenTasksOnDateToDate переносит только открытые задачи выбранной даты', () => {
+  const targetDate = '2026-05-16';
+  const yesterdayOpen = createTask('yesterday open', '2026-05-15', 0);
+  const yesterdayDone = { ...createTask('yesterday done', '2026-05-15', 1), done: true, completedAt: 100 };
+  const olderOpen = createTask('older open', '2026-05-14', 0);
+  const todayOpen = createTask('today open', targetDate, 0);
+
+  const result = moveOpenTasksOnDateToDate([yesterdayOpen, yesterdayDone, olderOpen, todayOpen], '2026-05-15', targetDate);
+
+  assert.deepEqual(getOpenTodayTasks(result, targetDate).map((t) => t.title), ['today open', 'yesterday open']);
+  assert.equal(result.find((t) => t.id === yesterdayDone.id).date, '2026-05-15');
+  assert.equal(result.find((t) => t.id === olderOpen.id).date, '2026-05-14');
+});
+
+test('moveOpenTasksBeforeDate переносит только открытые просроченные задачи', () => {
+  const today = '2026-05-15';
+  const oldOpen = createTask('old open', '2026-05-14', 0);
+  const olderOpen = createTask('older open', '2026-05-13', 0);
+  const oldDone = { ...createTask('old done', '2026-05-14', 1), done: true, completedAt: 100 };
+  const todayOpen = createTask('today open', today, 0);
+  const tomorrowOpen = createTask('tomorrow open', '2026-05-16', 0);
+
+  const result = moveOpenTasksBeforeDate([oldOpen, olderOpen, oldDone, todayOpen, tomorrowOpen], today, today);
+
+  assert.deepEqual(getOpenTodayTasks(result, today).map((t) => t.title), ['today open', 'older open', 'old open']);
+  assert.equal(result.find((t) => t.id === oldDone.id).date, '2026-05-14');
+  assert.equal(result.find((t) => t.id === tomorrowOpen.id).date, '2026-05-16');
 });

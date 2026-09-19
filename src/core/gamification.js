@@ -9,14 +9,21 @@
 })(typeof window !== 'undefined' ? window : globalThis, function createGamification() {
   const TASK_XP = 25;
   const PRODUCTIVE_DAY_SESSIONS = 4;
+  const MAX_LEVEL = 100;
 
-  const LEVELS = [
-    { level: 1, name: 'Новичок', xpFrom: 0 },
-    { level: 2, name: 'Фокусёр', xpFrom: 100 },
-    { level: 3, name: 'Продуктивщик', xpFrom: 300 },
-    { level: 4, name: 'Машина', xpFrom: 600 },
-    { level: 5, name: 'Легенда', xpFrom: 1000 }
+  const LEVEL_NAME_TIERS = [
+    { from: 1, name: 'Новичок' },
+    { from: 2, name: 'Фокусёр' },
+    { from: 3, name: 'Продуктивщик' },
+    { from: 10, name: 'Томатный адепт' },
+    { from: 20, name: 'Мастер ритма' },
+    { from: 35, name: 'Ветеран фокуса' },
+    { from: 50, name: 'Архитектор дня' },
+    { from: 70, name: 'Легенда помидора' },
+    { from: 90, name: 'Мифический фокусёр' }
   ];
+
+  const LEVELS = buildLevels();
 
 function applyTaskToggleXP(totalXP, nextDone) {
   const delta = nextDone ? TASK_XP : -TASK_XP;
@@ -46,6 +53,37 @@ function getLevelProgress(totalXP) {
     required: nextLevel.xpFrom - currentLevel.xpFrom,
     nextLevel: nextLevel.level
   };
+}
+
+function buildLevels() {
+  let xpFrom = 0;
+  return Array.from({ length: MAX_LEVEL }, (_, index) => {
+    const level = index + 1;
+    const result = {
+      level,
+      name: getLevelName(level),
+      xpFrom
+    };
+    xpFrom += getXPRequiredForNextLevel(level);
+    return result;
+  });
+}
+
+function getXPRequiredForNextLevel(level) {
+  if (level >= MAX_LEVEL) {
+    return 0;
+  }
+  return roundToTaskXP(75 + 25 * Math.pow(level, 1.55));
+}
+
+function roundToTaskXP(value) {
+  return Math.ceil(value / TASK_XP) * TASK_XP;
+}
+
+function getLevelName(level) {
+  return LEVEL_NAME_TIERS.reduce((currentName, tier) => {
+    return level >= tier.from ? tier.name : currentName;
+  }, LEVEL_NAME_TIERS[0].name);
 }
 
 function getTodaySessions(sessions, today) {

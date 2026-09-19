@@ -12,12 +12,12 @@ app.setName('FocusForge');
 
 function createMainWindow() {
   mainWindow = new BrowserWindow({
-    width: 900,
-    height: 560,
-    minWidth: 900,
-    minHeight: 560,
-    maxWidth: 900,
-    maxHeight: 560,
+    width: 1100,
+    height: 720,
+    minWidth: 1100,
+    minHeight: 720,
+    maxWidth: 1100,
+    maxHeight: 720,
     resizable: false,
     frame: false,
     title: 'FocusForge',

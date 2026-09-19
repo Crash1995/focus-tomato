@@ -9,11 +9,20 @@ const {
 
 const {
   parseTaskInput,
-  createTask,
+  createTasksForDate,
+  getNextOpenTaskOrder,
   toggleTask,
   reorderTasks,
   getOpenTodayTasks,
-  getDoneTodayTasks
+  getDoneTodayTasks,
+  formatRemainingTasksForClipboard,
+  getOpenTasksBeforeDate,
+  getOpenTaskGroupsBeforeDate,
+  moveTaskToDate,
+  moveOpenTasksOnDateToDate,
+  moveOpenTasksBeforeDate,
+  updateTaskTitle,
+  deleteTask
 } = window.FocusForgeTasks;
 
 const {
@@ -25,7 +34,7 @@ const TIMER_CIRCUMFERENCE = 2 * Math.PI * TIMER_RADIUS;
 const WORK_DURATIONS = [15, 25, 45];
 const BREAK_DURATIONS = [5, 10, 15];
 const HISTORY_DAYS = 14;
-const MIDNIGHT_POLL_INTERVAL_MS = 30_000;
+const TODAY_POLL_INTERVAL_MS = 30_000;
 
 let data = null;
 let timer = null;
@@ -38,7 +47,13 @@ let selectedBreakDuration = 5;
 let activeTab = 'open';
 let draggedTaskId = null;
 let todayDate = '';
-let midnightPoller = null;
+// Дата сессий фиксируется на запуске, чтобы поздний помидор не переезжал
+// в другой день, пока открыто приложение.
+let sessionDate = '';
+let selectedDate = '';
+let isBulkInputOpen = false;
+let isOverduePanelOpen = false;
+let todayPoller = null;
 let historyAICache = '';
 let audioContext = null;
 let audioCompressor = null;
@@ -57,7 +72,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   selectedWorkDuration = data.settings.workDuration;
   selectedBreakDuration = data.settings.breakDuration;
   todayDate = getToday();
-  startMidnightPoller();
+  sessionDate = todayDate;
+  selectedDate = todayDate;
+  startTodayPoller();
   await updateStreakOnLaunch();
   resetTimer();
   render();
@@ -87,8 +104,13 @@ function bindEvents() {
   elements.toggleKeyButton.addEventListener('click', toggleApiKeyVisibility);
   elements.tabOpen.addEventListener('click', () => { activeTab = 'open'; renderTasks(); });
   elements.tabDone.addEventListener('click', () => { activeTab = 'done'; renderTasks(); });
+  elements.copyRemainingTasksButton.addEventListener('click', copyRemainingTasks);
+  elements.tasksBulkToggle.addEventListener('click', toggleBulkInput);
   elements.tasksBulkSubmit.addEventListener('click', onBulkSubmit);
   elements.tasksInlineInput.addEventListener('keydown', onInlineKeydown);
+  elements.toggleOverdueTasksButton.addEventListener('click', toggleOverduePanel);
+  elements.moveYesterdayTasksButton.addEventListener('click', onMoveYesterdayTasks);
+  elements.moveAllOverdueTasksButton.addEventListener('click', onMoveAllOverdueTasks);
   elements.openHistoryButton.addEventListener('click', openHistory);
   elements.historyCloseButton.addEventListener('click', closeHistory);
   elements.pomodoroAgainButton.addEventListener('click', onPomodoroAgain);
@@ -160,7 +182,7 @@ function finishCurrentMode() {
 
 function recordPomodoroSession() {
   const session = {
-    date: todayDate,
+    date: sessionDate,
     time: getCurrentTime(),
     xp: 0
   };
@@ -259,8 +281,11 @@ function renderTimer() {
 }
 
 function renderTasks() {
-  const open = getOpenTodayTasks(data.tasks, todayDate);
-  const done = getDoneTodayTasks(data.tasks, todayDate);
+  renderWeekStrip();
+  renderRollover();
+
+  const open = getOpenTodayTasks(data.tasks, selectedDate);
+  const done = getDoneTodayTasks(data.tasks, selectedDate);
 
   elements.tabOpenCount.textContent = `${done.length}/${open.length + done.length}`;
   elements.tabDoneCount.textContent = String(done.length);
@@ -269,6 +294,7 @@ function renderTasks() {
   elements.tabDone.classList.toggle('is-active', activeTab === 'done');
   elements.tasksOpenView.classList.toggle('hidden', activeTab !== 'open');
   elements.tasksDoneView.classList.toggle('hidden', activeTab !== 'done');
+  elements.copyRemainingTasksButton.disabled = open.length === 0;
 
   if (activeTab === 'open') {
     renderOpenList(open);
@@ -277,14 +303,96 @@ function renderTasks() {
   }
 }
 
+function renderWeekStrip() {
+  elements.tasksWeekStrip.innerHTML = '';
+  for (const day of getPlanningWeek(todayDate, selectedDate)) {
+    const openCount = getOpenTodayTasks(data.tasks, day.date).length;
+    const button = document.createElement('button');
+    button.className = [
+      'tasks-day-button',
+      day.date === selectedDate ? 'is-selected' : '',
+      day.date === todayDate ? 'is-today' : ''
+    ].filter(Boolean).join(' ');
+    button.type = 'button';
+    button.setAttribute('aria-label', day.title);
+    button.innerHTML = `
+      <span class="tasks-day-name">${day.name}</span>
+      <span class="tasks-day-date">${day.day}</span>
+      <span class="tasks-day-count">${openCount}</span>
+    `;
+    button.addEventListener('click', () => {
+      selectedDate = day.date;
+      activeTab = 'open';
+      renderTasks();
+    });
+    elements.tasksWeekStrip.appendChild(button);
+  }
+}
+
+function renderRollover() {
+  const overdue = getOpenTasksBeforeDate(data.tasks, todayDate);
+  const hasOverdue = overdue.length > 0;
+  elements.tasksRollover.classList.toggle('hidden', !hasOverdue);
+  elements.tasksOverduePanel.classList.toggle('hidden', !hasOverdue || !isOverduePanelOpen);
+  if (!hasOverdue) {
+    isOverduePanelOpen = false;
+    elements.tasksOverduePanel.innerHTML = '';
+    return;
+  }
+  const verb = overdue.length === 1 ? 'ждет' : 'ждут';
+  elements.tasksRolloverText.textContent = `${overdue.length} ${pluralizeTasks(overdue.length)} ${verb} переноса`;
+  elements.toggleOverdueTasksButton.textContent = isOverduePanelOpen ? 'Скрыть' : 'Посмотреть';
+  const yesterday = addDaysToDateKey(todayDate, -1);
+  const yesterdayCount = getOpenTodayTasks(data.tasks, yesterday).length;
+  elements.moveYesterdayTasksButton.disabled = yesterdayCount === 0;
+  renderOverduePanel();
+}
+
+function renderOverduePanel() {
+  elements.tasksOverduePanel.innerHTML = '';
+  if (!isOverduePanelOpen) {
+    return;
+  }
+  for (const group of getOpenTaskGroupsBeforeDate(data.tasks, todayDate)) {
+    const groupEl = document.createElement('div');
+    groupEl.className = 'tasks-overdue-group';
+    const title = document.createElement('div');
+    title.className = 'tasks-overdue-date';
+    title.textContent = `${formatShortDate(group.date)} · ${group.tasks.length}`;
+    groupEl.appendChild(title);
+    for (const task of group.tasks) {
+      const row = document.createElement('div');
+      row.className = 'tasks-overdue-item';
+      row.textContent = task.title;
+      groupEl.appendChild(row);
+    }
+    elements.tasksOverduePanel.appendChild(groupEl);
+  }
+}
+
 function renderOpenList(open) {
   const hasAny = open.length > 0;
   elements.tasksEmpty.classList.toggle('hidden', hasAny);
   elements.tasksList.classList.toggle('hidden', !hasAny);
-  elements.tasksInlineRow.classList.toggle('hidden', !hasAny);
+  elements.tasksBulkForm.classList.toggle('hidden', !isBulkInputOpen);
+  elements.tasksBulkToggle.textContent = isBulkInputOpen ? 'Скрыть пачку' : '+ пачка';
   elements.tasksList.innerHTML = '';
   for (const task of open) {
     elements.tasksList.appendChild(buildTaskRow(task, true));
+  }
+}
+
+async function copyRemainingTasks() {
+  const open = getOpenTodayTasks(data.tasks, selectedDate);
+  if (!open.length) {
+    showToast('Нет оставшихся задач');
+    return;
+  }
+  try {
+    await window.api.copyToClipboard(formatRemainingTasksForClipboard(open));
+    showToast('Оставшиеся задачи скопированы');
+  } catch (_error) {
+    showToast('Не удалось скопировать');
   }
 }
 
@@ -312,9 +420,25 @@ function buildTaskRow(task, draggable) {
   row.innerHTML = `
     <div class="checkbox">${task.done ? '✓' : ''}</div>
     <div class="title">${escapeHTML(task.title)}</div>
+    <button class="task-action task-action-edit" type="button" aria-label="Редактировать" title="Редактировать">✎</button>
+    ${draggable ? '<button class="task-action task-action-move" type="button" aria-label="Перенести на следующий день" title="Перенести на следующий день">→</button>' : ''}
+    <button class="task-action task-action-delete" type="button" aria-label="Удалить" title="Удалить">✕</button>
     ${draggable ? '<span class="grip">⋮⋮</span>' : ''}
   `;
   row.querySelector('.checkbox').addEventListener('click', () => onTaskCheckboxClick(task.id, row));
+  row.querySelector('.task-action-edit').addEventListener('click', (event) => {
+    event.stopPropagation();
+    startInlineEdit(task.id, row);
+  });
+  row.querySelector('.task-action-delete').addEventListener('click', (event) => {
+    event.stopPropagation();
+    onTaskDelete(task.id);
+  });
+  row.querySelector('.task-action-move')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    onMoveTaskTomorrow(task.id);
+  });
+  row.querySelector('.title').addEventListener('dblclick', () => startInlineEdit(task.id, row));
   if (draggable) {
     row.addEventListener('dragstart', (event) => onTaskDragStart(event, task.id, row));
     row.addEventListener('dragover', (event) => onTaskDragOver(event, row));
@@ -325,20 +449,153 @@ function buildTaskRow(task, draggable) {
   return row;
 }
 
+function startInlineEdit(taskId, row) {
+  const task = data.tasks.find((t) => t.id === taskId);
+  if (!task || row.classList.contains('is-editing')) {
+    return;
+  }
+  const titleEl = row.querySelector('.title');
+  if (!titleEl) {
+    return;
+  }
+  row.classList.add('is-editing');
+  const wasDraggable = row.draggable;
+  row.draggable = false;
+
+  const input = document.createElement('input');
+  input.className = 'title-input';
+  input.maxLength = 200;
+  input.value = task.title;
+
+  let cancelled = false;
+  let finished = false;
+
+  const finish = async () => {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    row.classList.remove('is-editing');
+    row.draggable = wasDraggable;
+    if (cancelled) {
+      render();
+      return;
+    }
+    const next = input.value.trim();
+    if (!next) {
+      await onTaskDelete(taskId);
+      return;
+    }
+    if (next === task.title) {
+      render();
+      return;
+    }
+    data.tasks = updateTaskTitle(data.tasks, taskId, next);
+    await saveData();
+    render();
+  };
+
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      input.blur();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelled = true;
+      input.blur();
+    }
+  });
+  input.addEventListener('blur', finish);
+
+  titleEl.replaceWith(input);
+  input.focus();
+  input.select();
+}
+
+async function onTaskDelete(taskId) {
+  const task = data.tasks.find((t) => t.id === taskId);
+  if (!task) {
+    return;
+  }
+  const wasDone = task.done;
+  if (wasDone) {
+    data.stats.totalXP = applyTaskToggleXP(data.stats.totalXP, false);
+  }
+  data.tasks = deleteTask(data.tasks, taskId);
+  await saveData();
+  render();
+  showToast(wasDone ? 'Удалено · −25 XP' : 'Удалено');
+}
+
+async function onMoveTaskTomorrow(taskId) {
+  const task = data.tasks.find((t) => t.id === taskId);
+  if (!task || task.done) {
+    return;
+  }
+  const nextDate = addDaysToDateKey(task.date, 1);
+  data.tasks = moveTaskToDate(data.tasks, taskId, nextDate);
+  selectedDate = nextDate;
+  activeTab = 'open';
+  await saveData();
+  render();
+  showToast(`Перенесено на ${formatShortDate(nextDate)}`);
+}
+
+async function onMoveYesterdayTasks() {
+  const yesterday = addDaysToDateKey(todayDate, -1);
+  const yesterdayTasks = getOpenTodayTasks(data.tasks, yesterday);
+  if (!yesterdayTasks.length) {
+    renderTasks();
+    return;
+  }
+  data.tasks = moveOpenTasksOnDateToDate(data.tasks, yesterday, todayDate);
+  selectedDate = todayDate;
+  activeTab = 'open';
+  await saveData();
+  render();
+  showToast(`Перенесено со вчера: ${yesterdayTasks.length}`);
+}
+
+async function onMoveAllOverdueTasks() {
+  const overdue = getOpenTasksBeforeDate(data.tasks, todayDate);
+  if (!overdue.length) {
+    renderTasks();
+    return;
+  }
+  data.tasks = moveOpenTasksBeforeDate(data.tasks, todayDate, todayDate);
+  selectedDate = todayDate;
+  activeTab = 'open';
+  await saveData();
+  render();
+  showToast(`Перенесено: ${overdue.length}`);
+}
+
+function toggleOverduePanel() {
+  isOverduePanelOpen = !isOverduePanelOpen;
+  renderTasks();
+}
+
+function toggleBulkInput() {
+  isBulkInputOpen = !isBulkInputOpen;
+  renderTasks();
+  if (isBulkInputOpen) {
+    elements.tasksBulkInput.focus();
+  }
+}
+
 async function onBulkSubmit() {
   const raw = elements.tasksBulkInput.value;
   const parsed = parseTaskInput(raw);
   if (!parsed.length) {
     return;
   }
-  let order = 0;
-  for (const row of parsed) {
-    const task = createTask(row.title, todayDate, order, row.done);
+  const nextOrder = getNextOpenTaskOrder(data.tasks, selectedDate);
+  const newTasks = createTasksForDate(parsed, selectedDate, nextOrder);
+  for (const task of newTasks) {
     data.tasks.push(task);
-    if (row.done) {
+    if (task.done) {
       data.stats.totalXP = applyTaskToggleXP(data.stats.totalXP, true);
     }
-    order += 1;
   }
   elements.tasksBulkInput.value = '';
   await saveData();
@@ -355,15 +612,13 @@ async function onInlineKeydown(event) {
   if (!parsed.length) {
     return;
   }
-  const existing = getOpenTodayTasks(data.tasks, todayDate);
-  let order = existing.length;
-  for (const row of parsed) {
-    const task = createTask(row.title, todayDate, order, row.done);
+  const nextOrder = getNextOpenTaskOrder(data.tasks, selectedDate);
+  const newTasks = createTasksForDate(parsed, selectedDate, nextOrder);
+  for (const task of newTasks) {
     data.tasks.push(task);
-    if (row.done) {
+    if (task.done) {
       data.stats.totalXP = applyTaskToggleXP(data.stats.totalXP, true);
     }
-    order += 1;
   }
   elements.tasksInlineInput.value = '';
   await saveData();
@@ -613,18 +868,24 @@ async function onHistoryAIClick() {
   }
 }
 
-function startMidnightPoller() {
-  if (midnightPoller) {
-    clearInterval(midnightPoller);
+function startTodayPoller() {
+  if (todayPoller) {
+    clearInterval(todayPoller);
   }
-  midnightPoller = setInterval(() => {
-    const now = getToday();
-    if (now !== todayDate) {
-      todayDate = now;
-      activeTab = 'open';
-      render();
+  todayPoller = setInterval(async () => {
+    const currentDate = getToday();
+    if (currentDate === todayDate) {
+      return;
     }
-  }, MIDNIGHT_POLL_INTERVAL_MS);
+    const wasSelectedToday = selectedDate === todayDate;
+    todayDate = currentDate;
+    if (wasSelectedToday) {
+      selectedDate = currentDate;
+      activeTab = 'open';
+    }
+    await updateStreakOnLaunch();
+    render();
+  }, TODAY_POLL_INTERVAL_MS);
 }
 
 function showLevelUp(levelName) {
@@ -676,6 +937,67 @@ function getToday() {
   return formatDateKey(new Date());
 }
 
+function getPlanningWeek(anchorDate, visibleDate) {
+  let startDate = anchorDate;
+  const lastVisibleDate = addDaysToDateKey(anchorDate, 6);
+  if (visibleDate < anchorDate) {
+    startDate = visibleDate;
+  } else if (visibleDate > lastVisibleDate) {
+    startDate = addDaysToDateKey(visibleDate, -6);
+  }
+  return Array.from({ length: 7 }, (_, offset) => {
+    const date = addDaysToDateKey(startDate, offset);
+    const dateObject = parseDateKey(date);
+    const name = new Intl.DateTimeFormat('ru-RU', { weekday: 'short' })
+      .format(dateObject)
+      .replace('.', '');
+    const title = new Intl.DateTimeFormat('ru-RU', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long'
+    }).format(dateObject);
+    return {
+      date,
+      name,
+      day: String(dateObject.getDate()),
+      title
+    };
+  });
+}
+
+function addDaysToDateKey(dateKey, days) {
+  const date = parseDateKey(dateKey);
+  date.setDate(date.getDate() + days);
+  return formatDateKey(date);
+}
+
+function parseDateKey(dateKey) {
+  const [year, month, day] = dateKey.split('-').map(Number);
+  return new Date(year, month - 1, day, 12);
+}
+
+function formatShortDate(dateKey) {
+  return new Intl.DateTimeFormat('ru-RU', {
+    day: 'numeric',
+    month: 'short'
+  }).format(parseDateKey(dateKey));
+}
+
+function pluralizeTasks(count) {
+  const lastTwo = count % 100;
+  const last = count % 10;
+  if (lastTwo >= 11 && lastTwo <= 14) {
+    return 'задач';
+  }
+  if (last === 1) {
+    return 'задача';
+  }
+  if (last >= 2 && last <= 4) {
+    return 'задачи';
+  }
+  return 'задач';
+}
+
 function getCurrentTime() {
   return new Intl.DateTimeFormat('ru-RU', {
     hour: '2-digit',
@@ -685,11 +1007,12 @@ function getCurrentTime() {
 }
 
 function getDisplayDate() {
+  const [y, m, d] = todayDate.split('-');
   return new Intl.DateTimeFormat('ru-RU', {
     day: 'numeric',
     month: 'long',
     year: 'numeric'
-  }).format(new Date());
+  }).format(new Date(Number(y), Number(m) - 1, Number(d)));
 }
 
 const WORK_END_NOTES = [523.25, 659.25, 783.99];
