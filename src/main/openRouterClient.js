@@ -1,3 +1,5 @@
+const REQUEST_TIMEOUT_MS = 30_000;
+
 class AIRequestError extends Error {
   constructor(message, code) {
     super(message);
@@ -19,8 +21,12 @@ async function sendAIRequest({ closedTasks, pomodoroCount, apiKey, model = 'open
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json'
     },
-    body: JSON.stringify(buildRequestBody(closedTasks, pomodoroCount, model))
+    body: JSON.stringify(buildRequestBody(closedTasks, pomodoroCount, model)),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
   }).catch((error) => {
+    if (error?.name === 'TimeoutError') {
+      throw new AIRequestError('OpenRouter не ответил за 30 секунд. Попробуй ещё раз', 'timeout');
+    }
     const networkCode = error?.code || error?.cause?.code;
     if (['ENOTFOUND', 'ECONNREFUSED', 'ETIMEDOUT', 'ENETDOWN'].includes(networkCode)) {
       throw new AIRequestError('Нет подключения к интернету', 'offline');

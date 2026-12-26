@@ -10,16 +10,17 @@ test('aggregateDayStats считает закрытые/всего/помидо�
     { id: 't3', date, done: true, completedAt: 2 },
     { id: 't4', date: '2026-04-23', done: true, completedAt: 3 }
   ];
+  // Старые сессии сами давали XP, новые пишутся с нулём: теперь XP дают закрытые задачи.
   const sessions = [
     { date, xp: 25 },
-    { date, xp: 25 },
+    { date, xp: 0 },
     { date: '2026-04-23', xp: 25 }
   ];
   const stats = aggregateDayStats(tasks, sessions, date);
   assert.equal(stats.closed, 2);
   assert.equal(stats.total, 3);
   assert.equal(stats.pomodoros, 2);
-  assert.equal(stats.xp, 50);
+  assert.equal(stats.xp, 25 + 2 * 25);
   assert.equal(stats.date, date);
 });
 

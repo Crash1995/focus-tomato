@@ -49,20 +49,23 @@
       id: `t-${createdAt}-${random}`,
       date,
       title: String(title).slice(0, MAX_TITLE_LENGTH),
-      done: Boolean(done),
+      done: date !== null && Boolean(done),
       order,
       createdAt,
-      completedAt: done ? createdAt : null
+      completedAt: date !== null && done ? createdAt : null
     };
   }
 
-  function createTasksForDate(rows, date, startingOrder = 0) {
-    return rows.map((row, index) => createTask(row.title, date, startingOrder + index, row.done));
+  function createTasksForDate(rows, date, startingOrder = 0, waiting = false) {
+    return rows.map((row, index) => {
+      const task = createTask(row.title, waiting ? null : date, startingOrder + index, row.done);
+      return waiting ? { ...task, waiting: true } : task;
+    });
   }
 
   function toggleTask(tasks, id) {
     return tasks.map((task) => {
-      if (task.id !== id) {
+      if (task.id !== id || task.date === null || task.waiting) {
         return task;
       }
       const nextDone = !task.done;
@@ -74,7 +77,11 @@
     });
   }
 
-  // Инвариант: одно-дневные задачи занимают свои же исходные позиции в outer
+  function isSameTaskList(task, other) {
+    return task.date === other.date && Boolean(task.waiting) === Boolean(other.waiting);
+  }
+
+  // Инвариант: задачи одного списка занимают свои же исходные позиции в outer
   // массиве, но в новом порядке (и с перенумерованным order 0..n). Задачи
   // других дней — неподвижны. Не сводить к `tasks.map((t) => byId.get(t.id) || t)`
   // — этот вариант сохраняет позиции same-day задач нетронутыми и ломает
@@ -82,12 +89,11 @@
   function reorderTasks(tasks, draggedId, targetId) {
     const dragged = tasks.find((t) => t.id === draggedId);
     const target = tasks.find((t) => t.id === targetId);
-    if (!dragged || !target || dragged.date !== target.date) {
+    if (!dragged || !target || !isSameTaskList(dragged, target)) {
       return tasks;
     }
-    const date = dragged.date;
     const sameDay = tasks
-      .filter((t) => t.date === date)
+      .filter((t) => isSameTaskList(t, dragged))
       .sort((a, b) => a.order - b.order);
     const withoutDragged = sameDay.filter((t) => t.id !== draggedId);
     const targetIndex = withoutDragged.findIndex((t) => t.id === targetId);
@@ -96,7 +102,7 @@
     const result = [];
     let sameDayCursor = 0;
     for (const t of tasks) {
-      if (t.date === date) {
+      if (isSameTaskList(t, dragged)) {
         result.push(renumbered[sameDayCursor]);
         sameDayCursor += 1;
       } else {
@@ -108,14 +114,20 @@
 
   function getOpenTodayTasks(tasks, date) {
     return tasks
-      .filter((t) => t.date === date && !t.done)
+      .filter((t) => t.date === date && !t.done && !t.waiting)
       .sort((a, b) => a.order - b.order);
   }
 
   function getDoneTodayTasks(tasks, date) {
     return tasks
-      .filter((t) => t.date === date && t.done)
+      .filter((t) => t.date === date && t.done && !t.waiting)
       .sort((a, b) => (b.completedAt || 0) - (a.completedAt || 0));
+  }
+
+  function getWaitingTasks(tasks) {
+    return tasks
+      .filter((t) => t.waiting && !t.done)
+      .sort((a, b) => a.order - b.order);
   }
 
   function formatRemainingTasksForClipboard(tasks) {
@@ -124,7 +136,7 @@
 
   function getOpenTasksBeforeDate(tasks, date) {
     return tasks
-      .filter((t) => t.date < date && !t.done)
+      .filter((t) => typeof t.date === 'string' && t.date < date && !t.done && !t.waiting)
       .sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order);
   }
 
@@ -142,25 +154,38 @@
     return groups;
   }
 
-  function getNextOpenTaskOrder(tasks, date) {
-    const open = tasks.filter((t) => t.date === date && !t.done);
+  function getNextOpenTaskOrder(tasks, date, waiting = false) {
+    const open = waiting ? getWaitingTasks(tasks) : getOpenTodayTasks(tasks, date);
     if (!open.length) {
       return 0;
     }
     return Math.max(...open.map((t) => Number.isFinite(t.order) ? t.order : 0)) + 1;
   }
 
+  function moveTaskToWaiting(tasks, id) {
+    const target = tasks.find((t) => t.id === id);
+    if (!target || target.done || target.waiting) {
+      return tasks;
+    }
+    const nextOrder = getNextOpenTaskOrder(tasks, null, true);
+    return tasks.map((task) => (
+      task.id === id
+        ? { ...task, date: null, waiting: true, order: nextOrder }
+        : task
+    ));
+  }
+
   function moveTaskToDate(tasks, id, date) {
     const target = tasks.find((t) => t.id === id);
-    if (!target || target.done || target.date === date) {
+    if (!target || target.done || (target.date === date && !target.waiting)) {
       return tasks;
     }
     const nextOrder = getNextOpenTaskOrder(tasks.filter((t) => t.id !== id), date);
-    return tasks.map((task) => (
-      task.id === id
-        ? { ...task, date, order: nextOrder }
-        : task
-    ));
+    return tasks.map((task) => {
+      if (task.id !== id) return task;
+      const { waiting, ...scheduled } = task;
+      return { ...scheduled, date, order: nextOrder };
+    });
   }
 
   function moveOpenTasksBeforeDate(tasks, beforeDate, targetDate) {
@@ -184,7 +209,7 @@
 
   function moveOpenTasksOnDateToDate(tasks, sourceDate, targetDate) {
     const sourceTasks = tasks
-      .filter((t) => t.date === sourceDate && !t.done)
+      .filter((t) => t.date === sourceDate && !t.done && !t.waiting)
       .sort((a, b) => a.order - b.order);
     if (!sourceTasks.length || sourceDate === targetDate) {
       return tasks;
@@ -220,7 +245,7 @@
     }
     const filtered = tasks.filter((t) => t.id !== id);
     const sameDayOpen = filtered
-      .filter((t) => t.date === target.date && !t.done)
+      .filter((t) => isSameTaskList(t, target) && !t.done)
       .sort((a, b) => a.order - b.order);
     const newOrderById = new Map(sameDayOpen.map((t, index) => [t.id, index]));
     return filtered.map((t) => (newOrderById.has(t.id) ? { ...t, order: newOrderById.get(t.id) } : t));
@@ -237,10 +262,12 @@
     reorderTasks,
     getOpenTodayTasks,
     getDoneTodayTasks,
+    getWaitingTasks,
     formatRemainingTasksForClipboard,
     getOpenTasksBeforeDate,
     getOpenTaskGroupsBeforeDate,
     moveTaskToDate,
+    moveTaskToWaiting,
     moveOpenTasksOnDateToDate,
     moveOpenTasksBeforeDate,
     updateTaskTitle,

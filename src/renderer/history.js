@@ -1,12 +1,14 @@
 (function exportHistory(root, factory) {
-  const api = factory();
+  const isCommonJS = typeof module === 'object' && module.exports;
+  const { TASK_XP } = isCommonJS ? require('../core/gamification') : root.FocusForgeCore;
+  const api = factory(TASK_XP);
   if (typeof module === 'object' && module.exports) {
     module.exports = api;
   }
   if (root) {
     root.FocusForgeHistory = api;
   }
-})(typeof window !== 'undefined' ? window : globalThis, function createHistory() {
+})(typeof window !== 'undefined' ? window : globalThis, function createHistory(TASK_XP) {
 
   function aggregateDayStats(tasks, sessions, date) {
     const dayTasks = tasks.filter((t) => t.date === date);
@@ -14,7 +16,9 @@
     const total = dayTasks.length;
     const daySessions = sessions.filter((s) => s.date === date);
     const pomodoros = daySessions.length;
-    const xp = daySessions.reduce((sum, s) => sum + (s.xp || 0), 0);
+    // Старые сессии хранят свой XP, в новых он нулевой: XP дают закрытые задачи.
+    const sessionXP = daySessions.reduce((sum, s) => sum + (s.xp || 0), 0);
+    const xp = sessionXP + closed * TASK_XP;
     return { date, closed, total, pomodoros, xp };
   }
 
